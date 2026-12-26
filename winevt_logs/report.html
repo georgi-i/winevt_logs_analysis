@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Remote connections</title>
+<style>
+  :root { color-scheme: light dark; --line: light-dark(#d5d9de, #3a4048); --head: light-dark(#f1f3f5, #23272d);
+          --bad: light-dark(#b3261e, #ff8a80); --good: light-dark(#1b6e3c, #7ddc9c); --dim: light-dark(#5b6570, #9aa4af); }
+  body { font: 14px/1.45 system-ui, sans-serif; margin: 24px; }
+  h1 { font-size: 20px; } h2 { font-size: 16px; margin-top: 28px; }
+  .scroll { overflow: auto; max-height: 75vh; border: 1px solid var(--line); }
+  #summary { max-height: 40vh; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { padding: 4px 10px; text-align: left; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  th { position: sticky; top: 0; background: var(--head); }
+  td.users { white-space: normal; min-width: 240px; }
+  .failure { color: var(--bad); } .success { color: var(--good); } .dim { color: var(--dim); }
+  .filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 10px 0; }
+  input, select, button { font: inherit; padding: 4px 8px; }
+  button.ip { border: 0; background: none; padding: 0; color: inherit; text-decoration: underline; cursor: pointer; }
+</style>
+</head>
+<body>
+<h1>Remote connections</h1>
+<h2>By IP address</h2>
+<div class="scroll" id="summary"><table><thead></thead><tbody></tbody></table></div>
+<h2>Timeline</h2>
+<div class="filters">
+  <input id="text" type="search" placeholder="Search IP, user, computer…" aria-label="Search" size="32">
+  <select id="scope" aria-label="Address scope"><option value="">All addresses</option></select>
+  <select id="outcome" aria-label="Outcome"><option value="">All outcomes</option></select>
+  <select id="event" aria-label="Event"><option value="">All events</option></select>
+  <span id="count" class="dim"></span>
+</div>
+<div class="scroll" id="timeline"><table><thead></thead><tbody></tbody></table></div>
+<p><button id="more">Show more</button></p>
+<p class="dim">Times are UTC. An address marked * is not in the event itself; it comes from the logon that opened the same session. Target is the other machine when the connection was made from this one.</p>
+<script id="data" type="application/json">__DATA__</script>
+<script>
+const { columns, summary, events } = JSON.parse(document.getElementById("data").textContent);
+const $ = id => document.getElementById(id);
+const names = Object.keys(columns), at = Object.fromEntries(names.map((n, i) => [n, i]));
+const shown = names.filter(n => n !== "ip_inferred");
+const PAGE = 500;
+let matches = [], drawn = 0;
+
+function row(tag, cells) {
+  const tr = document.createElement("tr");
+  for (const [value, cls] of cells) {
+    const cell = tr.appendChild(document.createElement(tag));
+    if (value instanceof Node) cell.append(value); else cell.textContent = value ?? "";
+    if (cls) cell.className = cls;
+  }
+  return tr;
+}
+const time = t => t.slice(0, 19).replace("T", " ");
+
+$("summary").querySelector("thead").append(row("th",
+  ["IP", "Scope", "Events", "Successes", "Failures", "First seen (UTC)", "Last seen (UTC)", "Users"].map(x => [x])));
+for (const s of summary) {
+  const button = document.createElement("button");
+  button.className = "ip"; button.textContent = s.ip;
+  button.onclick = () => { $("text").value = s.ip; filter(); };
+  $("summary").querySelector("tbody").append(row("td", [[button], [s.scope], [s.events],
+    [s.success, s.success && "success"], [s.failure, s.failure && "failure"],
+    [time(s.first)], [time(s.last)], [s.users.join(", "), "users"]]));
+}
+
+$("timeline").querySelector("thead").append(row("th", shown.map(n => [columns[n]])));
+function options(id, name, label = e => e[at[name]]) {
+  const found = new Map(events.filter(e => e[at[name]] != null).map(e => [String(e[at[name]]), label(e)]));
+  for (const [value, text] of [...found].sort()) $(id).add(new Option(text, value));
+}
+options("scope", "scope"); options("outcome", "outcome");
+options("event", "event_id", e => `${e[at.event_id]} ${e[at.info]}`);
+
+function draw() {
+  const body = $("timeline").querySelector("tbody"), next = matches.slice(drawn, drawn + PAGE);
+  body.append(...next.map(e => row("td", shown.map(n => {
+    const value = e[at[n]];
+    if (n === "time") return [time(value)];
+    if (n === "ip" && e[at.ip_inferred]) return [value + " *"];
+    return [value, n === "outcome" ? value : ""];
+  }))));
+  drawn += next.length;
+  $("count").textContent = `${matches.length} of ${events.length} events, ${drawn} shown`;
+  $("more").hidden = drawn >= matches.length;
+}
+function filter() {
+  const text = $("text").value.trim().toLowerCase();
+  const wanted = [["scope", "scope"], ["outcome", "outcome"], ["event", "event_id"]]
+    .map(([id, name]) => [at[name], $(id).value]).filter(([, value]) => value);
+  matches = events.filter(e => wanted.every(([i, value]) => String(e[i]) === value)
+    && (!text || e.some(v => v != null && String(v).toLowerCase().includes(text))));
+  drawn = 0;
+  $("timeline").querySelector("tbody").replaceChildren();
+  draw();
+}
+for (const id of ["text", "scope", "outcome", "event"]) $(id).addEventListener("input", filter);
+$("more").onclick = draw;
+filter();
+</script>
+</body>
+</html>
