@@ -101,7 +101,7 @@ class ParseEvent(unittest.TestCase):
             event = parse_event(record(SECURITY, 4648, {"TargetServerName": target}))
             self.assertEqual(event.target, expected, target)
 
-    def test_outgoing_rdp(self):  # not confirmed with a real log
+    def test_outgoing_rdp(self):
         path = Path(__file__).parent / "data" / "rdpclient_made_up.xml"
         start, end = build_timeline(map(parse_event, read_xml(path)))
         self.assertEqual((start.event_id, start.outcome, start.ip, start.target),

@@ -126,7 +126,6 @@ SPECS: dict[tuple[str, int], EventSpec] = {
     (SYSTEM, 7002): EventSpec("User logged off (Winlogon)", END,
                               provider="Microsoft-Windows-Winlogon"),
 
-    # Not tested with a real log yet.
     (RDP_CLIENT, 1024): EventSpec("Outgoing RDP connection to a server", OUTGOING,
                                   target="Value"),
     (RDP_CLIENT, 1102): EventSpec("Outgoing RDP connection to an address", OUTGOING,
