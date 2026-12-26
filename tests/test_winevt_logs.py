@@ -116,11 +116,12 @@ class Timeline(unittest.TestCase):
             lsm(23, 3, SessionID=2),
             lsm(21, 1, SessionID=2, Address="8.8.8.8"),
             lsm(39, 2, TargetSession=2, Source=1),
-            lsm(39, 4, TargetSession=2, Source=1),  # after the session was closed
+            lsm(40, 4, Session=2, Reason=12),  # Windows logs it after the logoff
+            lsm(40, 5, Session=3, Reason=0),
         ])
         self.assertEqual([(e.event_id, e.ip, e.ip_inferred) for e in events], [
             (21, "8.8.8.8", False), (39, "8.8.8.8", True), (23, "8.8.8.8", True),
-            (39, None, False)])
+            (40, "8.8.8.8", True), (40, None, False)])
 
     def test_console_logon_clears_a_reused_session(self):
         events = build_timeline([lsm(21, 1, SessionID=1, Address="8.8.8.8"),

@@ -46,7 +46,6 @@ class EventSpec:
     domain: str | None = None
     workstation: str | None = None
     session: str | None = None
-    closes_session: bool = False
     target: str | None = None
     provider: str | None = None  # needed where providers share a log and event IDs
 
@@ -57,7 +56,6 @@ def _logon(info: str, outcome: str, session: str | None) -> EventSpec:
 
 
 def _logoff(info: str) -> EventSpec:
-    # 4647 is followed by a 4634 for the same logon, so neither closes the session.
     return EventSpec(info, END, None, "TargetUserName", "TargetDomainName", None,
                      "TargetLogonId")
 
@@ -93,8 +91,7 @@ SPECS: dict[tuple[str, int], EventSpec] = {
 
     (LSM, 21): _session("RDP session logon", SUCCESS),
     (LSM, 22): _session("RDP session shell start (desktop loaded)", SUCCESS),
-    (LSM, 23): EventSpec("RDP session logoff", END, user="User", session="SessionID",
-                         closes_session=True),
+    (LSM, 23): EventSpec("RDP session logoff", END, user="User", session="SessionID"),
     (LSM, 24): _session("RDP session disconnected", END),
     (LSM, 25): _session("RDP session reconnected", SUCCESS),
     (LSM, 39): EventSpec("RDP session disconnected by a session", END,
@@ -180,7 +177,6 @@ class Event:
     record_id: int
     ip_inferred: bool = False  # taken from an earlier event of the same session
     session: str | None = None
-    closes_session: bool = False
     target: str | None = None  # the other machine, if this one connected to it
     sid: str | None = None
 
@@ -331,7 +327,6 @@ def parse_event(record: dict[str, Any]) -> Event | None:
         log=LOG_NAMES[channel],
         record_id=_number(system.get("EventRecordID")) or 0,
         session=session,
-        closes_session=spec.closes_session,
         target=_other_machine(field(spec.target), computer),
         sid=_sid(channel, system, data),
     )
@@ -356,6 +351,8 @@ def build_timeline(events: Iterable[Event]) -> list[Event]:
     timeline = sorted(unique.values(), key=lambda e: (e.time, e.log, e.record_id))
 
     addresses: dict[tuple[str, str, str], tuple[str | None, str | None]] = {}
+    # A logoff does not end the lookup: Windows logs more events after it (4634
+    # after 4647, 40 after 23). The next logon with the same ID replaces the entry.
     names = {e.sid: e.user for e in timeline if e.sid and e.user}
     for event in timeline:
         if event.user is None and event.sid:
@@ -373,6 +370,4 @@ def build_timeline(events: Iterable[Event]) -> list[Event]:
         elif event.ip is None and key in addresses:
             event.ip, event.scope = addresses[key]
             event.ip_inferred = event.ip is not None
-        if event.closes_session:
-            addresses.pop(key, None)
     return timeline

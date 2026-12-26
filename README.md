@@ -79,7 +79,7 @@ To collect another event, add a line to `SPECS` in `winevt_logs/events.py`.
 | RemoteDesktopServices-RdpCoreTS | 131, 140 |
 | TerminalServices-RDPClient | 1024, 1102 (outgoing RDP; **not tested with a real log yet**) |
 
-LocalSessionManager is so far tested only with made-up records, too. Without options the report has remote connections plus starts, stops and cleared logs of the machine.
+LocalSessionManager 39 is also tested only with made-up records. Without options the report has remote connections plus starts, stops and cleared logs of the machine.
 
 ### Reading the results
 
