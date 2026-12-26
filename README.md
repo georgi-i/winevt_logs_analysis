@@ -35,6 +35,33 @@ Logs are recognised by their content, so renamed, archived and forwarded logs wo
 
 To collect the logs of a running machine, export them from an elevated prompt, e.g. `wevtutil epl Security Security.evtx`.
 
+### Execution Example
+
+![Terminal output of a run](search.png)
+
+For each log it prints how many records it read and how many are relevant. Two of the logs here contain damaged records; these are skipped and the rest is still used.
+
+### Result Example
+
+`result.html` opens in any browser, also offline. The upper table has one row per IP address, the lower one lists every event in time order:
+
+![HTML report with a table of IP addresses and a timeline](result.png)
+
+Click an address to see only its events. Here the network logon (type 3) and the RDP logon (type 10) of one address are followed by the logoff:
+
+![Timeline filtered to one IP address](result_filtered.png)
+
+The examples use public sample logs from [omerbenamram/evtx](https://github.com/omerbenamram/evtx/tree/master/samples).
+
+### How it works
+
+1. **Read** (`winevt_logs/reader.py`): opens each `.evtx` with the [evtx](https://pypi.org/project/evtx/) parser and skips damaged records.
+2. **Select** (`winevt_logs/events.py`): keeps the events below, matched by log and event ID, and extracts the address, user, workstation, logon type and failure reason.
+3. **Connect** (`winevt_logs/events.py`): merges all logs into one timeline in UTC, drops duplicates, and gives logoff events the address of their session.
+4. **Report** (`winevt_logs/report.py`): writes HTML, CSV or JSON.
+
+To collect another event, add a line to `SPECS` in `winevt_logs/events.py`.
+
 ### Events
 
 | Log | Events |
