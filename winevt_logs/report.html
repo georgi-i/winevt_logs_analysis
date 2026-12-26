@@ -35,7 +35,7 @@
 </div>
 <div class="scroll" id="timeline"><table><thead></thead><tbody></tbody></table></div>
 <p><button id="more">Show more</button></p>
-<p class="dim">Times are UTC. An address marked * is not in the event itself; it comes from the logon that opened the same session.</p>
+<p class="dim">Times are UTC. An address marked * is not in the event itself; it comes from the logon that opened the same session. Target is the other machine when the connection was made from this one.</p>
 <script id="data" type="application/json">__DATA__</script>
 <script>
 const { columns, summary, events } = JSON.parse(document.getElementById("data").textContent);

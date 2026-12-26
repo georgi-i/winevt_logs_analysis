@@ -7,18 +7,21 @@ import unittest
 from pathlib import Path
 
 from winevt_logs.cli import main
-from winevt_logs.events import LSM, RCM, RDP_CORE, SECURITY, build_timeline, parse_event, parse_ip
-from winevt_logs.reader import read_file
+from winevt_logs.events import (LSM, RCM, RDP_CLIENT, RDP_CORE, SECURITY, SYSTEM, build_timeline,
+                                cleared_log, parse_event, parse_ip)
+from winevt_logs.progress import ProgressBar
+from winevt_logs.reader import count_records, read_file
 from winevt_logs.report import write_csv, write_html
 
 # From https://github.com/omerbenamram/evtx (MIT / Apache-2.0).
 SAMPLE = Path(__file__).parent / "data" / "Security_short_selected.evtx"
 
 
-def record(channel, event_id, data, second=0, user_data=False):
+def record(channel, event_id, data, second=0, user_data=False, provider=None):
     body = {"UserData": {"EventXML": data}} if user_data else {"EventData": data}
     return {"Event": {"System": {
         "EventID": event_id, "Channel": channel, "Computer": "PC", "EventRecordID": second,
+        "Provider": {"#attributes": {"Name": provider}}, "Security": None,
         "TimeCreated": {"#attributes": {"SystemTime": f"2024-01-01T00:00:{second:02}.1234567Z"}},
     }, **body}}
 
@@ -67,7 +70,47 @@ class ParseEvent(unittest.TestCase):
             SECURITY, {"#attributes": {"Qualifiers": 0}, "#text": 4624}, {})))
 
 
+    def test_system_ids_are_matched_by_provider(self):
+        data = {"TSId": 1, "UserSid": "S-1-5-21-1"}
+        self.assertIsNone(parse_event(record(
+            SYSTEM, 7001, data, provider="Service Control Manager")))
+        self.assertEqual(parse_event(record(
+            SYSTEM, 7001, data, provider="Microsoft-Windows-Winlogon")).sid, "S-1-5-21-1")
+
+    def test_cleared_log(self):
+        for channel, expected in {LSM: "LocalSessionManager", "Other": None}.items():
+            event = parse_event({"Event": {
+                **record(SYSTEM, 104, {}, provider="Microsoft-Windows-Eventlog")["Event"],
+                "UserData": {"LogFileCleared": {"Channel": channel}}}})
+            self.assertEqual(cleared_log(event), expected)
+
+    def test_target_is_only_another_machine(self):
+        for target, expected in {"localhost": None, "pc$": None, "pc.corp.com": None,
+                                 "SERVER": "SERVER", "8.8.8.8": "8.8.8.8"}.items():
+            event = parse_event(record(SECURITY, 4648, {"TargetServerName": target}))
+            self.assertEqual(event.target, expected, target)
+
+    def test_outgoing_rdp(self):  # field names not confirmed with a real log
+        event = parse_event(record(RDP_CLIENT, 1024, {"Name": "Server Name", "Value": "8.8.8.8"}))
+        self.assertEqual((event.ip, event.target, event.outcome), (None, "8.8.8.8", "outgoing"))
+
+
 class Timeline(unittest.TestCase):
+    def test_restart_ends_sessions(self):
+        logon = {"TargetLogonId": "0x99", "IpAddress": "8.8.8.8"}
+        events = build_timeline(map(parse_event, [
+            record(SECURITY, 4624, logon, 1),
+            record(SYSTEM, 6005, {}, 2, provider="EventLog"),
+            record(SECURITY, 4634, {"TargetLogonId": "0x99"}, 3)]))
+        self.assertEqual([e.ip for e in events], ["8.8.8.8", None, None])
+
+    def test_sid_is_resolved_from_other_events(self):
+        events = build_timeline(map(parse_event, [
+            record(SYSTEM, 7001, {"UserSid": "S-1-5-21-1"}, 1,
+                   provider="Microsoft-Windows-Winlogon"),
+            record(SECURITY, 4624, {"TargetUserSid": "S-1-5-21-1", "TargetUserName": "bob"}, 2)]))
+        self.assertEqual(events[0].user, "bob")
+
     def test_logoff_gets_address_of_its_session(self):
         events = build_timeline([
             lsm(23, 3, SessionID=2),
@@ -105,6 +148,20 @@ class Files(unittest.TestCase):
         self.assertEqual((event.event_id, event.ip, event.scope, event.logon_type, event.detail),
                          (4625, "23.94.153.202", "public", "10 RemoteInteractive (RDP)",
                           "wrong password"))
+
+    def test_count_records(self):
+        self.assertEqual(count_records(SAMPLE), read_file(SAMPLE).records)
+
+    def test_progress_bar_only_in_a_terminal(self):
+        class Terminal(io.StringIO):
+            def isatty(self):
+                return True
+
+        for stream, drawn in ((Terminal(), True), (io.StringIO(), False)):
+            bar = ProgressBar(1, stream)
+            bar.advance()
+            bar.finish()
+            self.assertEqual("100%" in stream.getvalue(), drawn)
 
     def test_damaged_record_does_not_lose_the_rest(self):
         data = bytearray(SAMPLE.read_bytes())

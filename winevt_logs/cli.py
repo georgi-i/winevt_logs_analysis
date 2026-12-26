@@ -6,8 +6,9 @@ import argparse
 import sys
 from pathlib import Path
 
-from .events import build_timeline
-from .reader import find_logs, read_file
+from .events import MACHINE, Event, build_timeline, cleared_log, parse_ip
+from .progress import ProgressBar
+from .reader import count_records, find_logs, read_file
 from .report import WRITERS, summarise
 
 
@@ -28,12 +29,16 @@ def _parser() -> argparse.ArgumentParser:
                         help="report to write: .html, .csv or .json; may be repeated "
                              "(default: result.html)")
     parser.add_argument("--public-only", action="store_true",
-                        help="keep only events with a public IP address")
+                        help="keep only events from or to a public IP address")
     parser.add_argument("--all", action="store_true",
-                        help="keep events without an IP address too (local logons)")
+                        help="keep local sessions too, i.e. every collected event")
     parser.add_argument("--recover", action="store_true",
                         help="also look for old records in the unused space of the logs")
     return parser
+
+
+def _is_remote(event: Event) -> bool:
+    return bool(event.ip or event.target)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -49,32 +54,43 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     collected, unreadable = [], 0
+    messages = []  # printed after the progress bar is done
+    progress = ProgressBar(sum(map(count_records, files)))
     for path in files:
         try:
-            result = read_file(path, recover=args.recover)
+            result = read_file(path, args.recover, progress.advance)
         except (OSError, RuntimeError) as error:
-            print(f"{path.name}: UNREADABLE: {error}", file=sys.stderr)
+            messages.append((sys.stderr, f"{path.name}: UNREADABLE: {error}"))
             unreadable += 1
             continue
         collected += result.events
         if result.events or result.errors:
-            print(f"{path.name}: {result.records} records, {len(result.events)} relevant")
+            messages.append((sys.stdout, f"{path.name}: {result.records} records, "
+                                         f"{len(result.events)} relevant"))
         if result.errors:
-            print(f"{path.name}: skipped {len(result.errors)} damaged record(s), "
-                  f"first: {result.errors[0]}", file=sys.stderr)
+            messages.append((sys.stderr, f"{path.name}: skipped {len(result.errors)} "
+                                         f"damaged record(s), first: {result.errors[0]}"))
+    progress.finish()
+    for stream, message in messages:
+        print(message, file=stream, flush=True)
     if unreadable == len(files):
         return 2
 
     timeline = build_timeline(collected)
     if args.public_only:
-        events = [e for e in timeline if e.scope == "public"]
+        events = [e for e in timeline if e.scope == "public"
+                  or parse_ip(e.target)[1] == "public"]
     elif args.all:
         events = timeline
     else:
-        events = [e for e in timeline if e.ip]
+        events = [e for e in timeline if _is_remote(e) or e.outcome == MACHINE]
 
     print(f"\n{len(events)} events from {len(summarise(events))} addresses "
-          f"({len(timeline) - len(events)} left out by the address filter)")
+          f"({len(timeline) - len(events)} left out by the filter)")
+    for event in timeline:
+        if log := cleared_log(event):
+            print(f"Warning: {log} log cleared at {event.time[:19]}Z on {event.computer} "
+                  f"by {event.user}; earlier sessions may be missing", file=sys.stderr)
     for path in args.output or [Path("result.html")]:
         WRITERS[path.suffix.lower()](path, events)
         print(f"Wrote {path}")

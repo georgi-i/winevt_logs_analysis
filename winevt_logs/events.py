@@ -13,12 +13,16 @@ SECURITY = "Security"
 RCM = "Microsoft-Windows-TerminalServices-RemoteConnectionManager/Operational"
 LSM = "Microsoft-Windows-TerminalServices-LocalSessionManager/Operational"
 RDP_CORE = "Microsoft-Windows-RemoteDesktopServices-RdpCoreTS/Operational"
+RDP_CLIENT = "Microsoft-Windows-TerminalServices-RDPClient/Operational"
+SYSTEM = "System"
 
 LOG_NAMES = {
     SECURITY: "Security",
     RCM: "RemoteConnectionManager",
     LSM: "LocalSessionManager",
     RDP_CORE: "RdpCoreTS",
+    RDP_CLIENT: "RDPClient",
+    SYSTEM: "System",
 }
 
 # What an event says about the connection.
@@ -26,6 +30,9 @@ ATTEMPT = "attempt"  # reached the machine; says nothing about a successful logo
 SUCCESS = "success"
 FAILURE = "failure"
 END = "end"  # logoff or disconnect
+OUTGOING = "outgoing"  # from this machine to another one, named in `target`
+INFO = "info"  # something else that happened in a session
+MACHINE = "machine"  # start, stop or a cleared log: explains gaps in the sessions
 
 
 @dataclass(frozen=True)
@@ -40,6 +47,8 @@ class EventSpec:
     workstation: str | None = None
     session: str | None = None
     closes_session: bool = False
+    target: str | None = None
+    provider: str | None = None  # needed where providers share a log and event IDs
 
 
 def _logon(info: str, outcome: str, session: str | None) -> EventSpec:
@@ -56,6 +65,16 @@ def _logoff(info: str) -> EventSpec:
 def _window_station(info: str, outcome: str) -> EventSpec:
     return EventSpec(info, outcome, "ClientAddress", "AccountName", "AccountDomain",
                      "ClientName", "LogonID")
+
+
+def _lock(info: str) -> EventSpec:
+    return EventSpec(info, INFO, None, "TargetUserName", "TargetDomainName", None,
+                     "TargetLogonId")
+
+
+def _cleared(info: str) -> EventSpec:
+    return EventSpec(info, MACHINE, None, "SubjectUserName", "SubjectDomainName",
+                     provider="Microsoft-Windows-Eventlog")
 
 
 def _session(info: str, outcome: str) -> EventSpec:
@@ -89,6 +108,32 @@ SPECS: dict[tuple[str, int], EventSpec] = {
     (SECURITY, 4647): _logoff("Logoff initiated by user"),
     (SECURITY, 4778): _window_station("Session reconnected", SUCCESS),
     (SECURITY, 4779): _window_station("Session disconnected", END),
+    (SECURITY, 4648): EventSpec("Logon attempted with explicit credentials", ATTEMPT,
+                                "IpAddress", "TargetUserName", "TargetDomainName",
+                                target="TargetServerName"),
+    (SECURITY, 4800): _lock("Workstation locked"),
+    (SECURITY, 4801): _lock("Workstation unlocked"),
+    (SECURITY, 1102): _cleared("Security log cleared"),
+
+    (SYSTEM, 104): _cleared("Event log cleared"),
+    (SYSTEM, 1074): EventSpec("Shutdown or restart requested", MACHINE, user="param7",
+                              provider="User32"),
+    (SYSTEM, 6005): EventSpec("Windows started (event log service)", MACHINE,
+                              provider="EventLog"),
+    (SYSTEM, 6006): EventSpec("Windows shut down (event log service)", MACHINE,
+                              provider="EventLog"),
+    (SYSTEM, 6008): EventSpec("Previous shutdown was unexpected", MACHINE,
+                              provider="EventLog"),
+    (SYSTEM, 7001): EventSpec("User logged on (Winlogon)", SUCCESS,
+                              provider="Microsoft-Windows-Winlogon"),
+    (SYSTEM, 7002): EventSpec("User logged off (Winlogon)", END,
+                              provider="Microsoft-Windows-Winlogon"),
+
+    # Not tested with a real log yet.
+    (RDP_CLIENT, 1024): EventSpec("Outgoing RDP connection to a server", OUTGOING,
+                                  target="Value"),
+    (RDP_CLIENT, 1102): EventSpec("Outgoing RDP connection to an address", OUTGOING,
+                                  target="Value"),
 }
 
 # Events that carry an address field, by the names used in `Event`.
@@ -136,6 +181,8 @@ class Event:
     ip_inferred: bool = False  # taken from an earlier event of the same session
     session: str | None = None
     closes_session: bool = False
+    target: str | None = None  # the other machine, if this one connected to it
+    sid: str | None = None
 
 
 def parse_ip(value: str | None) -> tuple[str | None, str | None]:
@@ -202,7 +249,20 @@ def _event_data(event: dict[str, Any]) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+def _user(name: str | None, domain: str | None) -> str | None:
+    return f"{domain}\\{name}" if name and domain else name
+
+
 def _detail(event_id: int, data: dict[str, Any]) -> str | None:
+    if event_id == 4648:
+        subject = _user(_text(data.get("SubjectUserName")), _text(data.get("SubjectDomainName")))
+        return f"by {subject}" if subject else None
+    if event_id == 104 and (log := _text(data.get("Channel"))):
+        return f"log {log}"
+    if event_id == 1074:
+        return f"{_text(data.get('param5')) or 'shutdown'} by {_text(data.get('param1'))}"
+    if event_id in (7001, 7002) and (session := _text(data.get("TSId"))):
+        return f"session {session}"
     if event_id == 4625:
         # SubStatus is the precise reason, but is 0 when Status already is.
         code = _number(data.get("SubStatus")) or _number(data.get("Status"))
@@ -217,6 +277,20 @@ def _detail(event_id: int, data: dict[str, Any]) -> str | None:
     return None
 
 
+def _sid(channel: str, system: dict[str, Any], data: dict[str, Any]) -> str | None:
+    if channel == RDP_CLIENT:  # logged by the user's own process
+        return _text(((system.get("Security") or {}).get("#attributes") or {}).get("UserID"))
+    return _text(data.get("TargetUserSid")) or _text(data.get("UserSid"))
+
+
+def _other_machine(target: str | None, computer: str) -> str | None:
+    """The target of a connection, or None if it is this machine itself."""
+    if target is None:
+        return None
+    host = target.rstrip("$").partition(".")[0].lower()
+    return None if host in ("localhost", computer.partition(".")[0].lower()) else target
+
+
 def parse_event(record: dict[str, Any]) -> Event | None:
     """Convert a record (evtx JSON) to an `Event`; None if it is not collected."""
     event = record["Event"]
@@ -226,6 +300,10 @@ def parse_event(record: dict[str, Any]) -> Event | None:
     spec = SPECS.get((channel, event_id))
     if spec is None:
         return None
+    if spec.provider:
+        provider = (system.get("Provider") or {}).get("#attributes") or {}
+        if provider.get("Name") != spec.provider:
+            return None
 
     data = _event_data(event)
 
@@ -233,9 +311,6 @@ def parse_event(record: dict[str, Any]) -> Event | None:
         return _text(data.get(name)) if name else None
 
     ip, scope = parse_ip(field(spec.ip))
-    user, domain = field(spec.user), field(spec.domain)
-    if user and domain:
-        user = f"{domain}\\{user}"
     logon_type = _number(data.get("LogonType"))
     computer = _text(system.get("Computer")) or ""
     session = field(spec.session)
@@ -247,7 +322,7 @@ def parse_event(record: dict[str, Any]) -> Event | None:
         outcome=spec.outcome,
         ip=ip,
         scope=scope,
-        user=user,
+        user=_user(field(spec.user), field(spec.domain)),
         workstation=field(spec.workstation),
         logon_type=None if logon_type is None
         else f"{logon_type} {LOGON_TYPES.get(logon_type, '')}".strip(),
@@ -257,20 +332,38 @@ def parse_event(record: dict[str, Any]) -> Event | None:
         record_id=_number(system.get("EventRecordID")) or 0,
         session=session,
         closes_session=spec.closes_session,
+        target=_other_machine(field(spec.target), computer),
+        sid=_sid(channel, system, data),
     )
 
 
+def cleared_log(event: Event) -> str | None:
+    """Name of the log this event says was cleared, if it is one that is read here."""
+    if (event.log, event.event_id) == ("Security", 1102):
+        return "Security"
+    if (event.log, event.event_id) == ("System", 104):
+        return LOG_NAMES.get((event.detail or "").removeprefix("log "))
+    return None
+
+
 def build_timeline(events: Iterable[Event]) -> list[Event]:
-    """Sort, drop copies, and give logoff events the address of their session.
+    """Sort, drop copies, and fill in what other events of the session know.
 
     Logoff events have no address of their own, only the ID of the session that
-    an earlier logon event opened.
+    an earlier logon event opened. Some events name the user only by SID.
     """
     unique = {(e.computer, e.log, e.record_id, e.time, e.event_id): e for e in events}
     timeline = sorted(unique.values(), key=lambda e: (e.time, e.log, e.record_id))
 
     addresses: dict[tuple[str, str, str], tuple[str | None, str | None]] = {}
+    names = {e.sid: e.user for e in timeline if e.sid and e.user}
     for event in timeline:
+        if event.user is None and event.sid:
+            event.user = names.get(event.sid, event.sid)
+        if (event.log, event.event_id) == ("System", 6005):
+            # Session IDs start over after a restart.
+            for key in [k for k in addresses if k[0] == event.computer]:
+                del addresses[key]
         if event.session is None:
             continue
         key = (event.computer, event.log, event.session)

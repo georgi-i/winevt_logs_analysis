@@ -11,7 +11,8 @@ from .events import FAILURE, SUCCESS, Event
 COLUMNS = {
     "time": "Time (UTC)", "event_id": "EventID", "info": "Info", "outcome": "Outcome",
     "ip": "IP", "scope": "Scope", "ip_inferred": "IP inferred", "user": "User",
-    "workstation": "Workstation", "logon_type": "Logon type", "detail": "Detail",
+    "workstation": "Workstation", "target": "Target",
+    "logon_type": "Logon type", "detail": "Detail",
     "computer": "Computer", "log": "Log", "record_id": "Record ID",
 }
 TEMPLATE = Path(__file__).with_name("report.html")

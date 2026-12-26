@@ -27,8 +27,8 @@ python winevt_logs_analysis.py Security.evtx --public-only -o public.json
 | Option | Meaning |
 | --- | --- |
 | `-o FILE` | Report to write, `.html`, `.csv` or `.json`. May be repeated. |
-| `--public-only` | Keep only events with a public IP address. |
-| `--all` | Keep events without an IP address too (local logons). |
+| `--public-only` | Keep only events from or to a public IP address. |
+| `--all` | Keep local sessions too, i.e. every collected event. |
 | `--recover` | Also look for old records in the unused space of the logs, e.g. after a log was cleared. |
 
 Logs are recognised by their content, so renamed, archived and forwarded logs work. Damaged records are skipped and reported. The exit code is 0 on success, 1 if some log was unreadable, and 2 if nothing could be read.
@@ -37,9 +37,15 @@ To collect the logs of a running machine, export them from an elevated prompt, e
 
 ### Execution Example
 
-![Terminal output of a run](search.png)
+The progress bar covers all logs together:
 
-For each log it prints how many records it read and how many are relevant. Two of the logs here contain damaged records; these are skipped and the rest is still used.
+![Progress bar while the logs are read](progress.png)
+
+When it is done, it prints how many records each log had and how many are relevant, and warns if a log was cleared:
+
+![Terminal output of a finished run](search.png)
+
+Two of the logs here contain damaged records; these are skipped and the rest is still used.
 
 ### Result Example
 
@@ -66,16 +72,22 @@ To collect another event, add a line to `SPECS` in `winevt_logs/events.py`.
 
 | Log | Events |
 | --- | --- |
-| Security | 4624, 4625, 4634, 4647, 4778, 4779 |
+| Security | 4624, 4625, 4634, 4647, 4648, 4778, 4779, 4800, 4801, 1102 (log cleared) |
+| System | 7001, 7002 (logon, logoff), 6005, 6006, 6008, 1074 (start, stop), 104 (log cleared) |
 | TerminalServices-RemoteConnectionManager | 1149 |
 | TerminalServices-LocalSessionManager | 21, 22, 23, 24, 25, 39, 40 |
 | RemoteDesktopServices-RdpCoreTS | 131, 140 |
+| TerminalServices-RDPClient | 1024, 1102 (outgoing RDP; **not tested with a real log yet**) |
+
+LocalSessionManager is so far tested only with made-up records, too. Without options the report has remote connections plus starts, stops and cleared logs of the machine.
 
 ### Reading the results
 
 - All times are UTC.
 - **1149 is not proof of a logon.** It is logged when a client connects; look for a 4624 or 21 from the same address.
 - **4624 is not only RDP.** Logon type 10 is RDP, 7 can be an RDP reconnect, and 3 is a network logon (file shares, but also the first step of RDP with NLA).
+- **Target** is the other machine when the connection was made from this one (4648, RDPClient).
+- 4778, 4779, 4800 and 4801 are only logged if the audit policy asks for them, so their absence proves nothing.
 - Logoff events contain no address. It is taken from the logon of the same session, and marked with `*` in HTML or `IP inferred` in CSV and JSON.
 
 ### Tests
