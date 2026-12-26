@@ -131,6 +131,7 @@ SPECS: dict[tuple[str, int], EventSpec] = {
                                   target="Value"),
     (RDP_CLIENT, 1102): EventSpec("Outgoing RDP connection to an address", OUTGOING,
                                   target="Value"),
+    (RDP_CLIENT, 1026): EventSpec("Outgoing RDP connection ended", END),
 }
 
 # Events that carry an address field, by the names used in `Event`.
@@ -257,6 +258,8 @@ def _detail(event_id: int, data: dict[str, Any]) -> str | None:
         return f"log {log}"
     if event_id == 1074:
         return f"{_text(data.get('param5')) or 'shutdown'} by {_text(data.get('param1'))}"
+    if event_id == 1026 and (reason := _text(data.get("Value"))):
+        return f"disconnect reason {reason}"
     if event_id in (7001, 7002) and (session := _text(data.get("TSId"))):
         return f"session {session}"
     if event_id == 4625:
@@ -310,6 +313,9 @@ def parse_event(record: dict[str, Any]) -> Event | None:
     logon_type = _number(data.get("LogonType"))
     computer = _text(system.get("Computer")) or ""
     session = field(spec.session)
+    if channel == RDP_CLIENT:  # the events of one connection share an activity
+        correlation = (system.get("Correlation") or {}).get("#attributes") or {}
+        session = _text(correlation.get("ActivityID"))
 
     return Event(
         time=_normalise_time(system["TimeCreated"]["#attributes"]["SystemTime"]),
@@ -353,6 +359,7 @@ def build_timeline(events: Iterable[Event]) -> list[Event]:
     addresses: dict[tuple[str, str, str], tuple[str | None, str | None]] = {}
     # A logoff does not end the lookup: Windows logs more events after it (4634
     # after 4647, 40 after 23). The next logon with the same ID replaces the entry.
+    targets: dict[tuple[str, str], str] = {}
     names = {e.sid: e.user for e in timeline if e.sid and e.user}
     for event in timeline:
         if event.user is None and event.sid:
@@ -362,6 +369,12 @@ def build_timeline(events: Iterable[Event]) -> list[Event]:
             for key in [k for k in addresses if k[0] == event.computer]:
                 del addresses[key]
         if event.session is None:
+            continue
+        if event.log == LOG_NAMES[RDP_CLIENT]:
+            connection = (event.computer, event.session)
+            if event.target:
+                targets[connection] = event.target
+            event.target = targets.get(connection)
             continue
         key = (event.computer, event.log, event.session)
         if (event.log, event.event_id) in WITH_IP:

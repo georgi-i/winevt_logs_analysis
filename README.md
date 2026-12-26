@@ -77,7 +77,7 @@ To collect another event, add a line to `SPECS` in `winevt_logs/events.py`.
 | TerminalServices-RemoteConnectionManager | 1149 |
 | TerminalServices-LocalSessionManager | 21, 22, 23, 24, 25, 39, 40 |
 | RemoteDesktopServices-RdpCoreTS | 131, 140 |
-| TerminalServices-RDPClient | 1024, 1102 (outgoing RDP; **not tested with a real log yet**) |
+| TerminalServices-RDPClient | 1024, 1102, 1026 (outgoing RDP and its end; **not tested with a real log yet**) |
 
 LocalSessionManager 39 is also tested only with made-up records. Without options the report has remote connections plus starts, stops and cleared logs of the machine.
 
@@ -86,7 +86,7 @@ LocalSessionManager 39 is also tested only with made-up records. Without options
 - All times are UTC.
 - **1149 is not proof of a logon.** It is logged when a client connects; look for a 4624 or 21 from the same address.
 - **4624 is not only RDP.** Logon type 10 is RDP, 7 can be an RDP reconnect, and 3 is a network logon (file shares, but also the first step of RDP with NLA).
-- **Target** is the other machine when the connection was made from this one (4648, RDPClient).
+- **Target** is the other machine when the connection was made from this one (4648, RDPClient). For 1026 it is taken from the 1024 of the same connection.
 - 4778, 4779, 4800 and 4801 are only logged if the audit policy asks for them, so their absence proves nothing.
 - Logoff events contain no address. It is taken from the logon of the same session, and marked with `*` in HTML or `IP inferred` in CSV and JSON.
 

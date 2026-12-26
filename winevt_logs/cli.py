@@ -38,7 +38,7 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _is_remote(event: Event) -> bool:
-    return bool(event.ip or event.target)
+    return bool(event.ip or event.target) or event.log == "RDPClient"
 
 
 def main(argv: list[str] | None = None) -> int:

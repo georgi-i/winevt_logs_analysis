@@ -4,10 +4,11 @@ import io
 import json
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from winevt_logs.cli import main
-from winevt_logs.events import (LSM, RCM, RDP_CLIENT, RDP_CORE, SECURITY, SYSTEM, build_timeline,
+from winevt_logs.events import (LSM, RCM, RDP_CORE, SECURITY, SYSTEM, build_timeline,
                                 cleared_log, parse_event, parse_ip)
 from winevt_logs.progress import ProgressBar
 from winevt_logs.reader import count_records, read_file
@@ -28,6 +29,16 @@ def record(channel, event_id, data, second=0, user_data=False, provider=None):
 
 def lsm(event_id, second, **data):
     return parse_event(record(LSM, event_id, data, second, user_data=True))
+
+
+def read_xml(path):
+    """Records of an XML export, in the form the evtx parser gives them."""
+    ns = "{http://schemas.microsoft.com/win/2004/08/events/event}"
+    for event in ET.parse(path).getroot().iter(ns + "Event"):
+        system = {e.tag.removeprefix(ns): e.text or {"#attributes": e.attrib}
+                  for e in event.find(ns + "System")}
+        data = {e.get("Name"): e.text for e in event.find(ns + "EventData")}
+        yield {"Event": {"System": system, "EventData": data}}
 
 
 class ParseIp(unittest.TestCase):
@@ -90,9 +101,14 @@ class ParseEvent(unittest.TestCase):
             event = parse_event(record(SECURITY, 4648, {"TargetServerName": target}))
             self.assertEqual(event.target, expected, target)
 
-    def test_outgoing_rdp(self):  # field names not confirmed with a real log
-        event = parse_event(record(RDP_CLIENT, 1024, {"Name": "Server Name", "Value": "8.8.8.8"}))
-        self.assertEqual((event.ip, event.target, event.outcome), (None, "8.8.8.8", "outgoing"))
+    def test_outgoing_rdp(self):  # not confirmed with a real log
+        path = Path(__file__).parent / "data" / "rdpclient_made_up.xml"
+        start, end = build_timeline(map(parse_event, read_xml(path)))
+        self.assertEqual((start.event_id, start.outcome, start.ip, start.target),
+                         (1024, "outgoing", None, "192.168.116.74"))
+        self.assertEqual((end.event_id, end.outcome, end.target, end.detail),
+                         (1026, "end", "192.168.116.74", "disconnect reason 260"))
+        self.assertEqual(start.user, "S-1-5-21-3471133136-2963561160-3931775028-1001")
 
 
 class Timeline(unittest.TestCase):
